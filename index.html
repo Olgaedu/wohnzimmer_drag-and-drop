@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Drag-&-Drop: Wörter aufs Bild legen</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#ffffff; --muted:#666; --accent:#1f6feb; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif; background:var(--bg); color:#111; }
+  header { padding:1rem 1.25rem; background:#fff; box-shadow:0 1px 8px rgba(0,0,0,.08); position:sticky; top:0; z-index:5; }
+  header h1 { margin:0 0 .4rem; font-size:1.05rem; }
+  .bar { display:flex; gap:.5rem; flex-wrap:wrap; align-items:center; }
+  button, label.btn { border:1px solid rgba(0,0,0,.12); background:#fff; padding:.5rem .75rem; border-radius:.6rem; cursor:pointer; }
+  button:hover, label.btn:hover { background:#fafafa; }
+  input[type="file"]{display:none;}
+  main { max-width:1200px; margin:0 auto; padding:1rem; display:grid; gap:1rem; grid-template-columns: 1.2fr .8fr; }
+  .stage { background:var(--card); border-radius:1rem; box-shadow:0 10px 24px rgba(0,0,0,.06); padding:1rem; }
+  .canvas { position:relative; width:100%; aspect-ratio:16/10; background:#ddd; border-radius:.8rem; overflow:hidden; }
+  .canvas img { width:100%; height:100%; object-fit:cover; display:block; }
+  .chip { position:absolute; left:0; top:0; transform:translate(-50%,-50%); padding:.25rem .5rem; background:#fff; border:1px solid #e0e0e0; border-radius:.6rem; box-shadow:0 2px 8px rgba(0,0,0,.08); cursor:grab; user-select:none; white-space:nowrap; }
+  .chip:active { cursor:grabbing; }
+  .palette { margin-top:.75rem; display:flex; flex-wrap:wrap; gap:.5rem; min-height:2.25rem; padding:.5rem; border:1px dashed #ddd; border-radius:.6rem; background:#fff; }
+  .pchip { position:relative; padding:.25rem .5rem; background:#fff; border:1px solid #e0e0e0; border-radius:.6rem; cursor:grab; user-select:none; }
+  .panel { background:var(--card); border-radius:1rem; box-shadow:0 10px 24px rgba(0,0,0,.06); padding:1rem; }
+  .panel h2{margin:.2rem 0 .8rem; font-size:1.05rem;}
+  textarea { width:100%; min-height:150px; font:14px/1.4 ui-monospace, monospace; padding:.6rem .7rem; border:1px solid #e0e0e0; border-radius:.6rem; }
+  .row{display:flex; gap:.5rem; flex-wrap:wrap; align-items:center; margin:.5rem 0;}
+  .hint{font-size:.9rem; color:var(--muted);}
+  .badge{display:inline-block;padding:.15rem .45rem;border:1px solid #e0e0e0;border-radius:.5rem;background:#fff;}
+</style>
+</head>
+<body>
+<header>
+  <h1>Drag-&-Drop-Vorlage: Wörter aufs Bild legen</h1>
+  <div class="bar">
+    <label class="btn" for="imgFile">Bild hochladen</label>
+    <input id="imgFile" type="file" accept="image/*" />
+    <button id="clearImg">Bild entfernen</button>
+    <span class="badge" id="imgInfo">kein Bild</span>
+    <div style="flex:1"></div>
+    <button id="exportJSON">Daten (JSON) exportieren</button>
+    <label class="btn" for="importJSON">Daten importieren</label>
+    <input id="importJSON" type="file" accept="application/json" />
+  </div>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="canvas" id="canvas">
+      <img id="img" alt="" style="display:none" />
+      <!-- hier erscheinen die abgelegten Chips -->
+    </div>
+    <div class="hint" style="margin-top:.6rem">
+      ➤ Ziehe Wörter aus der Liste aufs Bild. Doppelklick auf einen Chip → zurück in die Liste. Ziehen innerhalb des Bildes verschiebt ihn.
+    </div>
+    <div class="palette" id="palette" aria-label="Wortliste (ziehbar)"></div>
+  </section>
+
+  <aside class="panel">
+    <h2>Wortliste</h2>
+    <div class="hint">Ein Wort pro Zeile. Duplikate sind erlaubt (z. B. zwei Mal „der Sessel“).</div>
+    <textarea id="ta" placeholder="das Sofa&#10;der Couchtisch&#10;der Sessel&#10;der Sessel&#10;..."></textarea>
+    <div class="row">
+      <button id="apply">Wortliste übernehmen</button>
+      <button id="resetAll">Alle Chips zurück in die Liste</button>
+    </div>
+    <div class="hint">Tipp: Exportiere deine Konfiguration als JSON und teile sie mit Kolleg*innen; beim Import ist das Bild eingebettet.</div>
+  </aside>
+</main>
+
+<script>
+(function(){
+  const canvas = document.getElementById('canvas');
+  const palette = document.getElementById('palette');
+  const ta = document.getElementById('ta');
+  const img = document.getElementById('img');
+  const imgFile = document.getElementById('imgFile');
+  const imgInfo = document.getElementById('imgInfo');
+
+  let imgDataURL = '';
+  let chips = []; // {id, text, x?, y?, inCanvas:boolean}
+
+  // ---- Bild laden/entfernen ----
+  imgFile.addEventListener('change', () => {
+    const file = imgFile.files?.[0]; if(!file) return;
+    const reader = new FileReader();
+    reader.onload = () => { imgDataURL = reader.result; img.src = imgDataURL; img.style.display = 'block'; imgInfo.textContent = 'Bild geladen'; };
+    reader.readAsDataURL(file);
+  });
+  document.getElementById('clearImg').addEventListener('click', () => {
+    imgDataURL=''; img.src=''; img.style.display='none'; imgInfo.textContent='kein Bild';
+  });
+
+  // ---- Wortliste übernehmen ----
+  document.getElementById('apply').addEventListener('click', () => {
+    const lines = ta.value.split(/\r\n|\n|\r/).map(s=>s.trim()).filter(Boolean);
+    // Erzeuge neue Chips; vorhandene, gleichlautende behalten ggf. Position
+    const oldByKey = new Map(chips.map(c => [c.id, c]));
+    chips = [];
+    let counter = 0;
+    lines.forEach((txt) => {
+      // Mehrfachvorkommen eindeutig machen
+      const id = txt + '___' + (counter++);
+      const old = [...oldByKey.values()].find(o => o.text === txt && o.inCanvas);
+      chips.push({ id, text: txt, x: old?.x, y: old?.y, inCanvas: !!old?.inCanvas });
+    });
+    renderAll();
+  });
+
+  // ---- Reset ----
+  document.getElementById('resetAll').addEventListener('click', () => {
+    chips = chips.map(c => ({...c, inCanvas:false, x:undefined, y:undefined}));
+    renderAll();
+  });
+
+  // ---- Export/Import ----
+  document.getElementById('exportJSON').addEventListener('click', () => {
+    const data = { image: imgDataURL || null, chips };
+    const blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'drag_woerter_daten.json'; a.click();
+    URL.revokeObjectURL(url);
+  });
+  document.getElementById('importJSON').addEventListener('change', () => {
+    const f = document.getElementById('importJSON').files?.[0]; if(!f) return;
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        const obj = JSON.parse(r.result);
+        if (obj.image) { imgDataURL = obj.image; img.src = imgDataURL; img.style.display='block'; imgInfo.textContent='Bild geladen (aus JSON)'; }
+        if (Array.isArray(obj.chips)) { chips = obj.chips; }
+        renderAll();
+      } catch(e) { alert('Fehler beim Import: ' + e.message); }
+    };
+    r.readAsText(f, 'utf-8');
+  });
+
+  // ---- Rendering ----
+  function renderAll(){
+    // Canvas-Chips
+    canvas.querySelectorAll('.chip').forEach(n=>n.remove());
+    chips.filter(c=>c.inCanvas).forEach(c => {
+      const el = document.createElement('div');
+      el.className = 'chip';
+      el.textContent = c.text;
+      if (typeof c.x === 'number' && typeof c.y === 'number') {
+        el.style.left = c.x + '%';
+        el.style.top  = c.y + '%';
+      } else { // Falls Position fehlt, mittig
+        el.style.left = '50%';
+        el.style.top  = '50%';
+      }
+      el.dataset.id = c.id;
+      el.title = 'Doppelklick: zurück in die Liste';
+      enableDrag(el, true);
+      el.addEventListener('dblclick', () => {
+        const chip = chips.find(x=>x.id===c.id); if(!chip) return;
+        chip.inCanvas = false; chip.x = chip.y = undefined;
+        renderAll();
+      });
+      canvas.appendChild(el);
+    });
+
+    // Palette
+    palette.innerHTML = '';
+    chips.filter(c=>!c.inCanvas).forEach(c => {
+      const el = document.createElement('div');
+      el.className = 'pchip';
+      el.textContent = c.text;
+      el.dataset.id = c.id;
+      enableDrag(el, false);
+      palette.appendChild(el);
+    });
+  }
+
+  // ---- Drag & Drop (PointerEvents) ----
+  function enableDrag(el, alreadyInCanvas){
+    let drag = null;
+
+    const onDown = (e) => {
+      e.preventDefault();
+      el.setPointerCapture?.(e.pointerId);
+      const rect = canvas.getBoundingClientRect();
+      drag = {
+        id: el.dataset.id,
+        startX: e.clientX,
+        startY: e.clientY,
+        rect
+      };
+
+      // Wenn aus der Palette gestartet → zunächst in Canvas legen (mittig)
+      const model = chips.find(c=>c.id===drag.id);
+      if (!model.inCanvas) {
+        model.inCanvas = true;
+        model.x = 50; model.y = 50;
+        // echtes Chip-Element erzeugen und dieses „el“ ersetzen
+        renderAll();
+        // neues Element refer
